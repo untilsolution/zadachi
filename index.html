@@ -35,6 +35,13 @@
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle; }
   summary { color:var(--muted); font-size:14px; margin:6px 0; cursor:pointer; }
   .err { color:var(--danger); font-size:13px; }
+  .block { background:var(--card); border:1px solid var(--line); border-left:5px solid var(--c, var(--muted)); border-radius:16px; padding:8px 12px 4px; margin-bottom:12px; }
+  .block > .bh { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; color:var(--c, var(--muted)); padding:4px 0 6px; border-bottom:1px solid var(--line); }
+  .block > .bh .n { margin-left:auto; font-weight:600; color:var(--muted); }
+  .block .task:first-of-type { border-top:none; }
+  .idea { font-size:13px; }
+  .prow { display:flex; align-items:center; gap:8px; padding:8px 0; border-top:1px solid var(--line); }
+  .prow:first-child { border-top:none; }
   .hint { font-size:13px; color:var(--muted); }
 </style>
 </head>
@@ -71,9 +78,16 @@
 
 <div class="chips" id="chips"></div>
 <div class="err" id="err"></div>
-<div class="card" id="list"></div>
-<details class="card" id="laterBox"><summary id="laterSum">Когда-нибудь</summary><div id="later"></div></details>
+<div id="list"></div>
 <details class="card" id="doneBox"><summary id="doneSum">Выполненные</summary><div id="doneList"></div></details>
+<details class="card" id="projBox"><summary>Проекты</summary>
+  <div id="projList"></div>
+  <div class="row" style="margin-top:8px">
+    <input id="pName" placeholder="Новый проект…" />
+    <select id="pColor" style="width:auto"></select>
+    <button class="main" id="pAdd">+</button>
+  </div>
+</details>
 
 <script>
 'use strict'
@@ -115,12 +129,13 @@ async function load() {
 }
 
 /* изменение: берём свежий файл, применяем, записываем; если файл успели поменять (программа) — ещё раз */
-async function change(fn) {
+const change = (fn) => changeAll((d) => fn(d.tasks))
+async function changeAll(fn) {
   status('сохранение…')
   for (let i = 0; i < 4; i++) {
     try {
       await load()
-      fn(data.tasks)
+      fn(data)
       data.updatedAt = Date.now()
       const r = await api('tasks.json', { method: 'PUT', body: JSON.stringify({ message: 'задачи с телефона', content: b64enc(JSON.stringify(data, null, 1)), ...(sha ? { sha } : {}) }) })
       if (r.status === 409 || r.status === 422) continue
@@ -143,12 +158,12 @@ function fmtDue(t) {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-function row(t) {
+function row(t, inBlock = false) {
   const p = data.projects.find((x) => x.id === t.project)
   const div = document.createElement('div')
   div.className = 'task'
   div.innerHTML = `<button class="box ${t.done ? 'done' : ''}" aria-label="выполнено"></button>
-    <div class="tx ${t.done ? 'done' : ''}">${esc(t.text)}<div class="meta">${p ? `<span class="dot" style="background:${COLORS[p.color] || '#a1a1aa'}"></span>${esc(p.name)}` : ''}${t.dueAt ? ' · ' + fmtDue(t) : ''}</div></div>
+    <div class="tx ${t.done ? 'done' : ''}">${esc(t.text)}<div class="meta">${p && !inBlock ? `<span class="dot" style="background:${COLORS[p.color] || '#a1a1aa'}"></span>${esc(p.name)}` : ''}${t.dueAt ? (p && !inBlock ? ' · ' : '') + fmtDue(t) : ''}</div></div>
     <button class="del" aria-label="удалить">×</button>`
   div.querySelector('.box').onclick = () => change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.done = !x.done; x.updatedAt = Date.now() } })
   div.querySelector('.tx').onclick = () => {
@@ -161,33 +176,85 @@ function row(t) {
   return div
 }
 
+const live = () => data.tasks.filter((t) => !t.deleted)
+const projs = () => data.projects.filter((p) => !p.deleted)
+const byDue = (a, b) => (a.dueAt && b.dueAt ? a.dueAt - b.dueAt : a.dueAt ? -1 : b.dueAt ? 1 : b.createdAt - a.createdAt)
+
+/* блок проекта: цветная полоса и заголовок, внутри задачи (идеи «когда-нибудь» — внизу блока) */
+function block(name, color, items) {
+  const div = document.createElement('div')
+  div.className = 'block'
+  if (color) div.style.setProperty('--c', COLORS[color] || '#a1a1aa')
+  div.innerHTML = `<div class="bh"><span>${esc(name)}</span><span class="n">${items.length}</span></div>`
+  items.forEach((t) => {
+    const r = row(t, true)
+    if (t.someday) r.querySelector('.tx').insertAdjacentHTML('afterbegin', '💡 ')
+    div.appendChild(r)
+  })
+  return div
+}
+
 function render() {
-  const projs = data.projects
-  $('proj').innerHTML = projs.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')
-  if (filter !== 'all' && projs.some((p) => p.id === filter)) $('proj').value = filter
+  const ps = projs()
+  const cur = $('proj').value
+  $('proj').innerHTML = `<option value="">Без проекта</option>` + ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')
+  $('proj').value = filter !== 'all' && ps.some((p) => p.id === filter) ? filter : ps.some((p) => p.id === cur) || cur === '' ? cur : ''
   $('chips').innerHTML = ''
-  for (const [id, name] of [['all', 'Все'], ...projs.map((p) => [p.id, p.name])]) {
+  for (const [id, name] of [['all', 'Все'], ...ps.map((p) => [p.id, p.name])]) {
     const b = document.createElement('button')
     b.className = 'chip' + (filter === id ? ' on' : '')
     b.textContent = name
     b.onclick = () => { filter = id; try { localStorage.setItem('zadachi:filter', id) } catch {}; render() }
     $('chips').appendChild(b)
   }
-  const live = data.tasks.filter((t) => !t.deleted && (filter === 'all' || t.project === filter))
-  const byDue = (a, b) => (a.dueAt && b.dueAt ? a.dueAt - b.dueAt : a.dueAt ? -1 : b.dueAt ? 1 : b.createdAt - a.createdAt)
-  const open = live.filter((t) => !t.done && !t.someday).sort(byDue)
-  const later = live.filter((t) => !t.done && t.someday).sort(byDue)
-  const done = live.filter((t) => t.done).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)).slice(0, 50)
-  $('list').innerHTML = open.length ? '' : '<div class="hint">Задач нет</div>'
-  open.forEach((t) => $('list').appendChild(row(t)))
-  $('later').innerHTML = ''
-  later.forEach((t) => $('later').appendChild(row(t)))
-  $('laterBox').hidden = !later.length
-  $('laterSum').textContent = `Когда-нибудь · ${later.length}`
+  const all = live()
+  const open = (pid) => {
+    const xs = all.filter((t) => !t.done && (pid === '' ? !t.project || !ps.some((p) => p.id === t.project) : t.project === pid))
+    return [...xs.filter((t) => !t.someday).sort(byDue), ...xs.filter((t) => t.someday).sort(byDue)]
+  }
+  $('list').innerHTML = ''
+  const groups = (filter === 'all' ? ps : ps.filter((p) => p.id === filter)).map((p) => [p.name, p.color, open(p.id)])
+  if (filter === 'all') groups.push(['Без проекта', '', open('')])
+  let shown = 0
+  for (const [name, color, items] of groups) {
+    if (!items.length) continue
+    shown++
+    $('list').appendChild(block(name, color, items))
+  }
+  if (!shown) $('list').innerHTML = '<div class="card hint">Задач нет</div>'
+  const done = all.filter((t) => t.done && (filter === 'all' || t.project === filter)).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)).slice(0, 50)
   $('doneList').innerHTML = ''
   done.forEach((t) => $('doneList').appendChild(row(t)))
   $('doneBox').hidden = !done.length
   $('doneSum').textContent = `Выполненные · ${done.length}`
+  /* проекты: удалить (задачи останутся без проекта), добавить */
+  $('projList').innerHTML = ''
+  for (const p of ps) {
+    const n = all.filter((t) => t.project === p.id && !t.done).length
+    const d = document.createElement('div')
+    d.className = 'prow'
+    d.innerHTML = `<span class="dot" style="background:${COLORS[p.color] || '#a1a1aa'}"></span><span style="flex:1">${esc(p.name)}</span><span class="hint">${n}</span><button class="del" aria-label="удалить проект">×</button>`
+    d.querySelector('.del').onclick = () => {
+      if (!confirm(`Удалить проект «${p.name}»?${n ? ` Его задачи (${n}) останутся, но без проекта.` : ''}`)) return
+      changeAll((d) => {
+        const x = d.projects.find((y) => y.id === p.id)
+        if (x) Object.assign(x, { deleted: true, updatedAt: Date.now() })
+        d.tasks.forEach((t) => { if (t.project === p.id) { t.project = undefined; t.updatedAt = Date.now() } })
+      })
+    }
+    $('projList').appendChild(d)
+  }
+  if (!ps.length) $('projList').innerHTML = '<div class="hint">Проектов нет</div>'
+}
+
+$('pColor').innerHTML = Object.keys(COLORS).map((c) => `<option value="${c}">${{ sky: 'голубой', violet: 'фиолетовый', amber: 'жёлтый', emerald: 'зелёный', rose: 'розовый', cyan: 'бирюзовый' }[c]}</option>`).join('')
+$('pAdd').onclick = () => {
+  const name = capFirst($('pName').value)
+  if (!name) return
+  if (projs().some((p) => p.name.toLowerCase() === name.toLowerCase())) return alert('Такой проект уже есть')
+  const p = { id: 'p-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 8), name, color: $('pColor').value, updatedAt: Date.now() }
+  $('pName').value = ''
+  changeAll((d) => d.projects.push(p))
 }
 
 $('addBtn').onclick = () => {
