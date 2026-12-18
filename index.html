@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Задачи" />
+<meta name="theme-color" content="#09090b" />
+<title>Задачи</title>
+<style>
+  :root { --bg:#f4f4f5; --card:#fff; --text:#18181b; --muted:#71717a; --line:#e4e4e7; --acc:#059669; --danger:#e11d48; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#09090b; --card:#18181b; --text:#f4f4f5; --muted:#a1a1aa; --line:#27272a; --acc:#10b981; --danger:#fb7185; } }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.35 -apple-system, system-ui, sans-serif; padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 24px); }
+  h1 { font-size:22px; margin:0; }
+  header { display:flex; align-items:center; gap:8px; margin-bottom:12px; }
+  header .st { font-size:12px; color:var(--muted); margin-left:auto; }
+  button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:10px; padding:6px 10px; }
+  button.main { background:var(--acc); color:#fff; border:none; font-weight:700; }
+  input, select { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 10px; width:100%; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:12px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; margin-bottom:10px; }
+  .chip { white-space:nowrap; border-radius:999px; padding:5px 12px; font-size:14px; }
+  .chip.on { background:var(--text); color:var(--bg); border-color:var(--text); }
+  .task { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line); }
+  .task:first-child { border-top:none; }
+  .box { width:24px; height:24px; flex:none; border-radius:50%; border:2px solid var(--muted); padding:0; margin-top:1px; }
+  .box.done { background:var(--acc); border-color:var(--acc); }
+  .tx { flex:1; min-width:0; word-wrap:break-word; }
+  .tx.done { text-decoration:line-through; color:var(--muted); }
+  .meta { font-size:12px; color:var(--muted); margin-top:2px; }
+  .meta .late { color:var(--danger); font-weight:600; }
+  .del { border:none; color:var(--muted); padding:0 4px; font-size:18px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+  summary { color:var(--muted); font-size:14px; margin:6px 0; cursor:pointer; }
+  .err { color:var(--danger); font-size:13px; }
+  .hint { font-size:13px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Задачи</h1>
+  <span class="st" id="st"></span>
+  <button id="refresh" title="Обновить">↻</button>
+  <button id="gear" title="Настройки">⚙</button>
+</header>
+
+<div class="card" id="setup" hidden>
+  <div class="hint" style="margin-bottom:8px">Задачи хранятся в вашем закрытом репозитории GitHub. Ключ сохраняется только в этом телефоне.</div>
+  <label class="hint">Закрытый репозиторий</label>
+  <input id="repo" placeholder="untilsolution/zadachi-data" autocapitalize="off" autocorrect="off" spellcheck="false" />
+  <div style="height:8px"></div>
+  <label class="hint">Ключ GitHub</label>
+  <input id="token" type="password" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false" />
+  <div style="height:10px"></div>
+  <button class="main" id="saveCfg">Сохранить</button>
+</div>
+
+<div class="card" id="add">
+  <input id="text" placeholder="Новая задача…" enterkeyhint="done" />
+  <div class="row" style="margin-top:8px">
+    <select id="proj"></select>
+    <input id="due" type="date" style="width:auto" />
+  </div>
+  <div class="row" style="margin-top:8px">
+    <label class="hint row" style="gap:6px"><input id="someday" type="checkbox" style="width:auto" /> когда-нибудь</label>
+    <button class="main" id="addBtn" style="margin-left:auto">Добавить</button>
+  </div>
+</div>
+
+<div class="chips" id="chips"></div>
+<div class="err" id="err"></div>
+<div class="card" id="list"></div>
+<details class="card" id="laterBox"><summary id="laterSum">Когда-нибудь</summary><div id="later"></div></details>
+<details class="card" id="doneBox"><summary id="doneSum">Выполненные</summary><div id="doneList"></div></details>
+
+<script>
+'use strict'
+const COLORS = { sky:'#38bdf8', violet:'#a78bfa', amber:'#fbbf24', emerald:'#34d399', rose:'#fb7185', cyan:'#22d3ee' }
+const $ = (id) => document.getElementById(id)
+let cfg = {}
+try { cfg = JSON.parse(localStorage.getItem('zadachi:cfg') || '{}') } catch {}
+let data = { tasks: [], projects: [] }
+let sha = null
+let filter = 'all'
+try { filter = localStorage.getItem('zadachi:filter') || 'all' } catch {}
+
+const capFirst = (s) => { s = s.trim(); return s ? s[0].toUpperCase() + s.slice(1) : s }
+const b64dec = (b) => new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\n/g, '')), (c) => c.charCodeAt(0)))
+const b64enc = (s) => { const u = new TextEncoder().encode(s); let bin = ''; u.forEach((x) => (bin += String.fromCharCode(x))); return btoa(bin) }
+const api = (path, opt = {}) =>
+  fetch(`https://api.github.com/repos/${cfg.repo}/contents/${path}`, {
+    ...opt,
+    cache: 'no-store',
+    headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opt.body ? { 'Content-Type': 'application/json' } : {}) },
+  })
+const status = (t) => ($('st').textContent = t)
+const showErr = (t) => ($('err').textContent = t || '')
+
+async function load() {
+  if (!cfg.repo || !cfg.token) { $('setup').hidden = false; return }
+  status('загрузка…')
+  try {
+    const r = await api(`tasks.json?t=${Date.now()}`)
+    if (r.status === 404) { data = { tasks: [], projects: [] }; sha = null }
+    else if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 401 ? ': неверный ключ' : ''}`)
+    else { const j = await r.json(); sha = j.sha; data = JSON.parse(b64dec(j.content)) }
+    if (!Array.isArray(data.tasks)) data.tasks = []
+    if (!Array.isArray(data.projects)) data.projects = []
+    showErr('')
+    status('обновлено ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))
+    render()
+  } catch (e) { showErr('Не загрузилось: ' + e.message); status('') }
+}
+
+/* изменение: берём свежий файл, применяем, записываем; если файл успели поменять (программа) — ещё раз */
+async function change(fn) {
+  status('сохранение…')
+  for (let i = 0; i < 4; i++) {
+    try {
+      await load()
+      fn(data.tasks)
+      data.updatedAt = Date.now()
+      const r = await api('tasks.json', { method: 'PUT', body: JSON.stringify({ message: 'задачи с телефона', content: b64enc(JSON.stringify(data, null, 1)), ...(sha ? { sha } : {}) }) })
+      if (r.status === 409 || r.status === 422) continue
+      if (!r.ok) throw new Error(`GitHub ${r.status}`)
+      sha = (await r.json()).content.sha
+      render()
+      status('сохранено')
+      return
+    } catch (e) { showErr('Не сохранилось: ' + e.message); status(''); return }
+  }
+  showErr('Не сохранилось — попробуйте ещё раз')
+}
+
+function fmtDue(t) {
+  if (!t.dueAt) return ''
+  const d = new Date(t.dueAt)
+  const s = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + (t.timed ? ' ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '')
+  const late = !t.done && t.dueAt < (t.timed ? Date.now() : new Date().setHours(0, 0, 0, 0))
+  return late ? `<span class="late">${s}</span>` : s
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+
+function row(t) {
+  const p = data.projects.find((x) => x.id === t.project)
+  const div = document.createElement('div')
+  div.className = 'task'
+  div.innerHTML = `<button class="box ${t.done ? 'done' : ''}" aria-label="выполнено"></button>
+    <div class="tx ${t.done ? 'done' : ''}">${esc(t.text)}<div class="meta">${p ? `<span class="dot" style="background:${COLORS[p.color] || '#a1a1aa'}"></span>${esc(p.name)}` : ''}${t.dueAt ? ' · ' + fmtDue(t) : ''}</div></div>
+    <button class="del" aria-label="удалить">×</button>`
+  div.querySelector('.box').onclick = () => change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.done = !x.done; x.updatedAt = Date.now() } })
+  div.querySelector('.tx').onclick = () => {
+    const v = prompt('Изменить задачу', t.text)
+    if (v && v.trim() && v.trim() !== t.text) change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.text = capFirst(v); x.updatedAt = Date.now() } })
+  }
+  div.querySelector('.del').onclick = () => {
+    if (confirm('Удалить задачу?')) change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { Object.assign(x, { text: '', deleted: true, done: true, updatedAt: Date.now() }) } })
+  }
+  return div
+}
+
+function render() {
+  const projs = data.projects
+  $('proj').innerHTML = projs.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')
+  if (filter !== 'all' && projs.some((p) => p.id === filter)) $('proj').value = filter
+  $('chips').innerHTML = ''
+  for (const [id, name] of [['all', 'Все'], ...projs.map((p) => [p.id, p.name])]) {
+    const b = document.createElement('button')
+    b.className = 'chip' + (filter === id ? ' on' : '')
+    b.textContent = name
+    b.onclick = () => { filter = id; try { localStorage.setItem('zadachi:filter', id) } catch {}; render() }
+    $('chips').appendChild(b)
+  }
+  const live = data.tasks.filter((t) => !t.deleted && (filter === 'all' || t.project === filter))
+  const byDue = (a, b) => (a.dueAt && b.dueAt ? a.dueAt - b.dueAt : a.dueAt ? -1 : b.dueAt ? 1 : b.createdAt - a.createdAt)
+  const open = live.filter((t) => !t.done && !t.someday).sort(byDue)
+  const later = live.filter((t) => !t.done && t.someday).sort(byDue)
+  const done = live.filter((t) => t.done).sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)).slice(0, 50)
+  $('list').innerHTML = open.length ? '' : '<div class="hint">Задач нет</div>'
+  open.forEach((t) => $('list').appendChild(row(t)))
+  $('later').innerHTML = ''
+  later.forEach((t) => $('later').appendChild(row(t)))
+  $('laterBox').hidden = !later.length
+  $('laterSum').textContent = `Когда-нибудь · ${later.length}`
+  $('doneList').innerHTML = ''
+  done.forEach((t) => $('doneList').appendChild(row(t)))
+  $('doneBox').hidden = !done.length
+  $('doneSum').textContent = `Выполненные · ${done.length}`
+}
+
+$('addBtn').onclick = () => {
+  const text = capFirst($('text').value)
+  if (!text) return
+  const due = $('due').value
+  const t = {
+    id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
+    text,
+    dueAt: due ? new Date(due + 'T12:00').getTime() : null,
+    timed: false,
+    project: $('proj').value || undefined,
+    someday: $('someday').checked,
+    done: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }
+  $('text').value = ''
+  $('due').value = ''
+  $('someday').checked = false
+  change((ts) => ts.push(t))
+}
+$('text').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('addBtn').click() })
+$('refresh').onclick = load
+$('gear').onclick = () => { $('setup').hidden = !$('setup').hidden; $('repo').value = cfg.repo || 'untilsolution/zadachi-data'; $('token').value = cfg.token || '' }
+$('saveCfg').onclick = () => {
+  cfg = { repo: $('repo').value.trim() || 'untilsolution/zadachi-data', token: $('token').value.trim() }
+  try { localStorage.setItem('zadachi:cfg', JSON.stringify(cfg)) } catch {}
+  $('setup').hidden = true
+  load()
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load() })
+$('repo').value = cfg.repo || 'untilsolution/zadachi-data'
+load()
+</script>
+</body>
+</html>
