@@ -23,6 +23,9 @@
   .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; margin-bottom:10px; }
   .chip { white-space:nowrap; border-radius:999px; padding:5px 12px; font-size:14px; }
   .chip.on { background:var(--text); color:var(--bg); border-color:var(--text); }
+  .chip { position:relative; }
+  .chip .cnt { display:inline-block; min-width:18px; margin-left:6px; padding:0 5px; border-radius:999px; font-size:11px; font-weight:700; line-height:18px; text-align:center; background:var(--line); color:var(--text); }
+  .chip.on .cnt { background:var(--bg); color:var(--text); }
   .task { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line); }
   .task:first-child { border-top:none; }
   .box { width:24px; height:24px; flex:none; border-radius:50%; border:2px solid var(--muted); padding:0; margin-top:1px; }
@@ -71,7 +74,7 @@
     <input id="due" type="date" style="width:auto" />
   </div>
   <div class="row" style="margin-top:8px">
-    <label class="hint row" style="gap:6px"><input id="someday" type="checkbox" style="width:auto" /> когда-нибудь</label>
+    <span class="hint">💡 Идея — задача без проекта</span>
     <button class="main" id="addBtn" style="margin-left:auto">Добавить</button>
   </div>
 </div>
@@ -188,7 +191,6 @@ function block(name, color, items) {
   div.innerHTML = `<div class="bh"><span>${esc(name)}</span><span class="n">${items.length}</span></div>`
   items.forEach((t) => {
     const r = row(t, true)
-    if (t.someday) r.querySelector('.tx').insertAdjacentHTML('afterbegin', '💡 ')
     div.appendChild(r)
   })
   return div
@@ -197,13 +199,15 @@ function block(name, color, items) {
 function render() {
   const ps = projs()
   const cur = $('proj').value
-  $('proj').innerHTML = `<option value="">Без проекта</option>` + ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')
+  $('proj').innerHTML = `<option value="">💡 Идея</option>` + ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') + `<option value="__new__">＋ Новый проект…</option>`
   $('proj').value = filter !== 'all' && ps.some((p) => p.id === filter) ? filter : ps.some((p) => p.id === cur) || cur === '' ? cur : ''
   $('chips').innerHTML = ''
+  const all0 = live().filter((t) => !t.done)
+  const cnt = (id) => (id === 'all' ? all0.length : all0.filter((t) => t.project === id).length)
   for (const [id, name] of [['all', 'Все'], ...ps.map((p) => [p.id, p.name])]) {
     const b = document.createElement('button')
     b.className = 'chip' + (filter === id ? ' on' : '')
-    b.textContent = name
+    b.innerHTML = `${esc(name)}<span class="cnt">${cnt(id)}</span>`
     b.onclick = () => { filter = id; try { localStorage.setItem('zadachi:filter', id) } catch {}; render() }
     $('chips').appendChild(b)
   }
@@ -214,7 +218,7 @@ function render() {
   }
   $('list').innerHTML = ''
   const groups = (filter === 'all' ? ps : ps.filter((p) => p.id === filter)).map((p) => [p.name, p.color, open(p.id)])
-  if (filter === 'all') groups.push(['Без проекта', '', open('')])
+  if (filter === 'all') groups.push(['💡 Идеи', '', open('')])
   let shown = 0
   for (const [name, color, items] of groups) {
     if (!items.length) continue
@@ -267,16 +271,26 @@ $('addBtn').onclick = () => {
     dueAt: due ? new Date(due + 'T12:00').getTime() : null,
     timed: false,
     project: $('proj').value || undefined,
-    someday: $('someday').checked,
+    someday: false,
     done: false,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   }
   $('text').value = ''
   $('due').value = ''
-  $('someday').checked = false
   change((ts) => ts.push(t))
 }
+$('proj').addEventListener('change', () => {
+  if ($('proj').value !== '__new__') return
+  const name = capFirst(prompt('Название нового проекта') || '')
+  $('proj').value = ''
+  if (!name) return
+  const same = projs().find((p) => p.name.toLowerCase() === name.toLowerCase())
+  if (same) { $('proj').value = same.id; return }
+  const colors = Object.keys(COLORS)
+  const p = { id: 'p-' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 8), name, color: colors[projs().length % colors.length], updatedAt: Date.now() }
+  changeAll((d) => d.projects.push(p)).then(() => { $('proj').value = p.id })
+})
 $('text').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('addBtn').click() })
 $('refresh').onclick = load
 $('gear').onclick = () => { $('setup').hidden = !$('setup').hidden; $('repo').value = cfg.repo || 'untilsolution/zadachi-data'; $('token').value = cfg.token || '' }
