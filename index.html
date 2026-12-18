@@ -28,8 +28,20 @@
   .chip.on .cnt { background:var(--bg); color:var(--text); }
   .task { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--line); }
   .task:first-child { border-top:none; }
-  .box { width:24px; height:24px; flex:none; border-radius:50%; border:2px solid var(--muted); padding:0; margin-top:1px; }
-  .box.done { background:var(--acc); border-color:var(--acc); }
+  .box { width:24px; height:24px; flex:none; border-radius:50%; border:2px solid var(--muted); padding:0; margin-top:1px; position:relative; transition:background .2s, border-color .2s, transform .2s; }
+  .box::after { content:''; position:absolute; left:7px; top:3px; width:6px; height:11px; border:solid #fff; border-width:0 2.5px 2.5px 0; transform:rotate(45deg) scale(0); transition:transform .2s ease-out; }
+  .box.done, .task.checking .box { background:var(--acc); border-color:var(--acc); }
+  .box.done::after, .task.checking .box::after { transform:rotate(45deg) scale(1); }
+  .task.checking .box { transform:scale(1.15); }
+  .task.unchecking .box { background:none; border-color:var(--muted); }
+  .task.unchecking .box::after { transform:rotate(45deg) scale(0); }
+  .task.checking .tx, .task.unchecking .tx { transition:color .2s; }
+  .task.checking .tx { text-decoration:line-through; color:var(--muted); }
+  .task.unchecking .tx { text-decoration:none; color:var(--text); }
+  .task { overflow:hidden; transition:max-height .35s ease, opacity .35s ease, padding .35s ease; }
+  .task.leaving { opacity:0; padding-top:0; padding-bottom:0; }
+  .toast { position:fixed; left:50%; bottom:calc(env(safe-area-inset-bottom) + 18px); transform:translate(-50%, 20px); background:var(--text); color:var(--bg); padding:10px 16px; border-radius:999px; font-size:14px; font-weight:600; opacity:0; transition:opacity .25s, transform .25s; pointer-events:none; white-space:nowrap; }
+  .toast.on { opacity:1; transform:translate(-50%, 0); }
   .tx { flex:1; min-width:0; word-wrap:break-word; }
   .tx.done { text-decoration:line-through; color:var(--muted); }
   .meta { font-size:12px; color:var(--muted); margin-top:2px; }
@@ -74,7 +86,6 @@
     <input id="due" type="date" style="width:auto" />
   </div>
   <div class="row" style="margin-top:8px">
-    <span class="hint">💡 Идея — задача без проекта</span>
     <button class="main" id="addBtn" style="margin-left:auto">Добавить</button>
   </div>
 </div>
@@ -115,7 +126,7 @@ const api = (path, opt = {}) =>
 const status = (t) => ($('st').textContent = t)
 const showErr = (t) => ($('err').textContent = t || '')
 
-async function load() {
+async function load(quiet = false) {
   if (!cfg.repo || !cfg.token) { $('setup').hidden = false; return }
   status('загрузка…')
   try {
@@ -126,30 +137,44 @@ async function load() {
     if (!Array.isArray(data.tasks)) data.tasks = []
     if (!Array.isArray(data.projects)) data.projects = []
     showErr('')
-    status('обновлено ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))
-    render()
+    if (!quiet) {
+      status('обновлено ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))
+      render()
+    }
   } catch (e) { showErr('Не загрузилось: ' + e.message); status('') }
 }
 
 /* изменение: берём свежий файл, применяем, записываем; если файл успели поменять (программа) — ещё раз */
-const change = (fn) => changeAll((d) => fn(d.tasks))
-async function changeAll(fn) {
+const change = (fn, quiet = false) => changeAll((d) => fn(d.tasks), quiet)
+async function changeAll(fn, quiet = false) {
   status('сохранение…')
   for (let i = 0; i < 4; i++) {
     try {
-      await load()
+      await load(true)
       fn(data)
       data.updatedAt = Date.now()
       const r = await api('tasks.json', { method: 'PUT', body: JSON.stringify({ message: 'задачи с телефона', content: b64enc(JSON.stringify(data, null, 1)), ...(sha ? { sha } : {}) }) })
       if (r.status === 409 || r.status === 422) continue
       if (!r.ok) throw new Error(`GitHub ${r.status}`)
       sha = (await r.json()).content.sha
-      render()
+      if (!quiet) render()
       status('сохранено')
-      return
-    } catch (e) { showErr('Не сохранилось: ' + e.message); status(''); return }
+      return true
+    } catch (e) { showErr('Не сохранилось: ' + e.message); status(''); return false }
   }
   showErr('Не сохранилось — попробуйте ещё раз')
+  return false
+}
+
+/* всплывающая подсказка внизу экрана */
+let toastT = 0
+function toast(text) {
+  let el = document.querySelector('.toast')
+  if (!el) { el = document.createElement('div'); el.className = 'toast'; document.body.appendChild(el) }
+  el.textContent = text
+  el.classList.add('on')
+  clearTimeout(toastT)
+  toastT = setTimeout(() => el.classList.remove('on'), 1800)
 }
 
 function fmtDue(t) {
@@ -168,7 +193,20 @@ function row(t, inBlock = false) {
   div.innerHTML = `<button class="box ${t.done ? 'done' : ''}" aria-label="выполнено"></button>
     <div class="tx ${t.done ? 'done' : ''}">${esc(t.text)}<div class="meta">${p && !inBlock ? `<span class="dot" style="background:${COLORS[p.color] || '#a1a1aa'}"></span>${esc(p.name)}` : ''}${t.dueAt ? (p && !inBlock ? ' · ' : '') + fmtDue(t) : ''}</div></div>
     <button class="del" aria-label="удалить">×</button>`
-  div.querySelector('.box').onclick = () => change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.done = !x.done; x.updatedAt = Date.now() } })
+  div.querySelector('.box').onclick = async () => {
+    if (div.classList.contains('busy')) return
+    const toDone = !t.done
+    div.classList.add('busy', toDone ? 'checking' : 'unchecking')
+    navigator.vibrate?.(15)
+    const pause = new Promise((r) => setTimeout(r, 700))
+    const ok = await change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.done = toDone; x.updatedAt = Date.now() } }, true)
+    await pause
+    if (!ok) { div.classList.remove('busy', 'checking', 'unchecking'); return }
+    toast(toDone ? '✓ Выполнено' : 'Задача снова в работе')
+    div.style.maxHeight = div.scrollHeight + 'px'
+    requestAnimationFrame(() => { div.classList.add('leaving'); div.style.maxHeight = '0px' })
+    setTimeout(render, 380)
+  }
   div.querySelector('.tx').onclick = () => {
     const v = prompt('Изменить задачу', t.text)
     if (v && v.trim() && v.trim() !== t.text) change((ts) => { const x = ts.find((y) => y.id === t.id); if (x) { x.text = capFirst(v); x.updatedAt = Date.now() } })
